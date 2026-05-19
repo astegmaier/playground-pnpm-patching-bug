@@ -2,22 +2,30 @@
 
 ## TL;DR
 
-When `node_modules/` already exists, pnpm treats the existence of a
-`node_modules/.pnpm/<pkg>@<ver>_patch_hash=<hash>/` directory as proof that the
-package is correctly patched — **without checking whether the on-disk patch
-file under `patches/` still matches that hash**.
+> **Status: fixed in pnpm `11.1.2`** (released May 2026).
+> This repo pins `packageManager: pnpm@11.1.3` and therefore **does not
+> reproduce the bug by default** — `pnpm install` correctly detects the
+> patch-file change and reinstalls. To reproduce, downgrade the
+> `packageManager` field to `pnpm@11.1.1`; see "Reproducing on the broken
+> version" below.
 
-The consequence: if a developer hand-edits a checked-in `patches/*.patch` file
+The bug: when `node_modules/` already exists, pnpm `≤ 11.1.1` treats the
+existence of a `node_modules/.pnpm/<pkg>@<ver>_patch_hash=<hash>/` directory as
+proof that the package is correctly patched — **without checking whether the
+on-disk patch file under `patches/` still matches that hash**.
+
+The consequence: a developer who hand-edits a checked-in `patches/*.patch` file
 (during a refactor, a merge-conflict resolution, a migration script, etc.) and
-then runs `pnpm install`, pnpm reports **"Already up to date"** while the
-installed bytes still reflect the *old* patch and `pnpm-lock.yaml` is left
-unchanged. Committing the lockfile and the edited patch then propagates the
-stale-hash state to every teammate.
+then runs `pnpm install` gets **"Already up to date"** while the installed
+bytes still reflect the *old* patch and `pnpm-lock.yaml` is left unchanged.
+Committing the lockfile and the edited patch then propagates the stale-hash
+state to every teammate. Neither `pnpm install` nor `pnpm install --force`
+recovers; only `rm -rf node_modules && pnpm install` does.
 
-Neither `pnpm install` nor `pnpm install --force` recovers from this; only
-`rm -rf node_modules && pnpm install` does (and in that case pnpm silently
-rewrites the lockfile to a hash that doesn't match what the developer
-previously committed).
+pnpm `11.1.2` shipped a fix titled *"Fixed `optimisticRepeatInstall` skipping
+`pnpm-lock.yaml` merge conflict resolution when the existing `node_modules`
+state appears up to date"* ([release notes](https://github.com/pnpm/pnpm/releases/tag/v11.1.2)),
+which corrects the same trust-the-existing-state code path.
 
 ## Repo layout
 
@@ -25,7 +33,7 @@ A single branch, a single tiny dependency (`is-odd@3.0.1`, ~30 lines), and a
 single committed patch:
 
 ```
-package.json               # dependency: is-odd@3.0.1
+package.json               # dependency: is-odd@3.0.1, packageManager: pnpm@11.1.3
 pnpm-workspace.yaml        # declares patchedDependencies
 pnpm-lock.yaml             # records patch_hash=34776e39…
 patches/is-odd@3.0.1.patch # appends `module.exports.PATCHED_V1 = 'hello';`
@@ -36,7 +44,7 @@ tweak-patch.sh             # simulates the dev hand-editing the patch
 of `PATCHED_V1 = 'hello'`. It does **not** touch `pnpm-lock.yaml`, because the
 whole point of the repro is to see whether the next `pnpm install` notices.
 
-## Reproduce the bug
+## Demonstrating the fix (on the pinned pnpm@11.1.3)
 
 ```bash
 git clone <this-repo> playground-pnpm-patching-bug
@@ -52,106 +60,124 @@ node -e "console.log(require('is-odd').PATCHED_V1, require('is-odd').PATCHED_V2)
 grep '^+module' patches/is-odd@3.0.1.patch
 # → +module.exports.PATCHED_V2 = 'world';             (patch file now demands V2)
 
-# 3. Run pnpm install again, as the developer would.
+# 3. Run pnpm install again.
+pnpm install
+
+# 4. On pnpm 11.1.2+, pnpm notices the patch changed and reinstalls correctly.
+node -e "console.log(require('is-odd').PATCHED_V1, require('is-odd').PATCHED_V2)"
+# → undefined world                                   ✅ fixed
+grep -A1 patchedDep pnpm-lock.yaml
+# → patchedDependencies:
+# →   is-odd@3.0.1: 09c2a1cf…                         ✅ lockfile re-hashed
+```
+
+## Reproducing on the broken version (pnpm 11.1.1)
+
+```bash
+# 0. Edit package.json:  "packageManager": "pnpm@11.1.1"
+# 1. Reset & reinstall.
+rm -rf node_modules
+git checkout -- patches/ pnpm-lock.yaml
+pnpm install
+node -e "console.log(require('is-odd').PATCHED_V1, require('is-odd').PATCHED_V2)"
+# → hello undefined                                   ✅
+
+# 2. Tweak the patch.
+./tweak-patch.sh
+
+# 3. Reinstall.
 pnpm install
 # → Already up to date                                ⚠️ pnpm thinks nothing changed
 
-# 4. Observe: the installed bytes did not change, and the lockfile is stale.
+# 4. Observe the bug.
 node -e "console.log(require('is-odd').PATCHED_V1, require('is-odd').PATCHED_V2)"
 # → hello undefined                                   ❌ BUG — expected `undefined world`
-
 grep -A1 patchedDep pnpm-lock.yaml
 # → patchedDependencies:
-# →   is-odd@3.0.1: 34776e39…                         ❌ unchanged from step 1
-
+# →   is-odd@3.0.1: 34776e39…                         ❌ unchanged
 ls node_modules/.pnpm | grep is-odd
 # → is-odd@3.0.1
 # → is-odd@3.0.1_patch_hash=34776e39…                 ❌ old hash, old contents
 ```
 
-That is the entire bug, in four commands.
-
-## Things that do NOT recover
+### Things that do NOT recover on 11.1.1
 
 ```bash
 pnpm install --force
-# → "Already up to date"                              (still the V1 bytes)
+# → "Already up to date"  (still the V1 bytes)
 
 rm -rf node_modules/.pnpm/is-odd@3.0.1_patch_hash=*
 pnpm install
-# → "Already up to date"  — and is-odd is now MISSING from node_modules
+# → "Already up to date"  — and is-odd is now MISSING from node_modules entirely
 node -e "require('is-odd')"
 # → Error: Cannot find module 'is-odd'
 ```
 
-## What does recover
+### What does recover on 11.1.1
 
-Only a full `node_modules` wipe forces pnpm to re-read the patch file, recompute
-the hash, and reinstall the package:
+Only a full `node_modules` wipe forces pnpm to re-read the patch file:
 
 ```bash
 rm -rf node_modules
 pnpm install
-node -e "console.log(require('is-odd').PATCHED_V1, require('is-odd').PATCHED_V2)"
-# → undefined world                                   ✅ correct
-
-# Note: pnpm silently rewrites the lockfile to a NEW hash that does not match
+# pnpm now silently rewrites pnpm-lock.yaml to a hash that does not match
 # what was previously committed.
-grep -A1 patchedDep pnpm-lock.yaml
-# → patchedDependencies:
-# →   is-odd@3.0.1: <new hash, NOT 34776e39…>
 ```
 
-## Reset and run it again
+## Reset and run again
 
 ```bash
 rm -rf node_modules
 git checkout -- patches/ pnpm-lock.yaml
-# Then repeat the four steps above.
+# Then repeat the steps above.
 ```
 
 You do **not** need to clear the global pnpm content-addressable store
 (`pnpm store path`). The bug is purely in pnpm's project-local "is
-node_modules up to date" decision logic.
+`node_modules` up to date" decision logic.
 
 ## Why this matters
 
-The safe authoring workflow is `pnpm patch` / `pnpm patch-commit`, which
-rebuild the package from the registry tarball, capture the new diff, and update
-the lockfile atomically. But hand-editing a patch file is a totally reasonable
-thing for a developer to do — especially during a migration, when resolving a
-merge conflict, or when a script rewrites everything under `patches/` in bulk.
-pnpm gives no warning, no error, and no diff when this happens. The
+Hand-editing a patch file is a totally reasonable thing for a developer to do —
+especially during a migration, when resolving a merge conflict, or when a
+script rewrites everything under `patches/` in bulk. On pnpm `11.1.1` and
+earlier, pnpm gives no warning, no error, and no diff when this happens. The
 mis-installed state persists silently until someone does a full `rm -rf
 node_modules`.
 
 This is exactly what happened in the Microsoft Loop monorepo
-(`office-bohemia`) during the yarn → pnpm migration: two clones of the same
-branch at the same commit, with identical `pnpm-lock.yaml` and identical
-`patches/`, had differently-patched bytes inside `.pnpm/<pkg>@<ver>_patch_hash=<h>/`
-depending on the history of `pnpm install` invocations on each clone. The
-clone that had at some point run `pnpm scrub` (full wipe) was correct; the
-clone that had only ever incrementally `pnpm install`ed was silently broken,
-and the TypeScript build for `@bebopjs/bebop` failed with a confusing TS2883
-error that referenced a non-portable `.pnpm/…patch_hash=…/` path.
+(`office-bohemia`) during the yarn → pnpm migration, while it was pinned to
+pnpm `11.1.1`: two clones of the same branch at the same commit, with
+identical `pnpm-lock.yaml` and identical `patches/`, had differently-patched
+bytes inside `.pnpm/<pkg>@<ver>_patch_hash=<h>/` depending on the history of
+`pnpm install` invocations on each clone. The clone that had at some point run
+`pnpm scrub` (full wipe) was correct; the clone that had only ever
+incrementally `pnpm install`ed was silently broken, and the TypeScript build
+for `@bebopjs/bebop` failed with a confusing TS2883 error that referenced a
+non-portable `.pnpm/…patch_hash=…/` path.
 
-## Suggested mitigations (for migration playbooks / CI)
+**The actionable conclusion for any monorepo still on pnpm `≤ 11.1.1`: bump
+`packageManager` to `pnpm@11.1.2` or later.**
+
+## Suggested mitigations (defense in depth, even after the bump)
 
 1. **Always do clean installs in CI.** Never run `pnpm install` over a
    pre-existing `node_modules` checked out from a different ref.
-2. **Treat patch edits as full-reinstall events.** Document that any change to
-   `patches/` requires `rm -rf node_modules` (or at least `rm -rf
-   node_modules/.pnpm/<pkg>@<ver>_patch_hash=*`) before reinstalling.
+2. **Treat patch edits as full-reinstall events** during code review.
 3. **Prefer `pnpm patch` / `pnpm patch-commit`** over hand-editing patch
-   files. Linting could enforce this by failing if `pnpm-lock.yaml`'s recorded
-   hash doesn't match the SHA of the patch file on disk.
+   files.
 4. **Add a `postinstall` content-hash check** for each patched package: rehash
    the contents of the package's `.pnpm/<pkg>@<ver>_patch_hash=<h>/` directory
    and verify it matches what the patch should produce. Fail loudly on
-   divergence.
+   divergence — this catches not just this specific bug, but any future
+   regression in the same trust-without-verify class.
 
 ## Versions used in this reproduction
 
-Reproduced on pnpm `11.1.1`, Node `v24`, macOS / APFS. The bug is not specific
-to APFS; it lives in pnpm's install decision logic, not in the underlying
-file-cloning mechanism.
+- Bug observed on pnpm `11.1.1`.
+- Fix shipped in pnpm `11.1.2` ([release notes](https://github.com/pnpm/pnpm/releases/tag/v11.1.2)).
+- Verified fixed on pnpm `11.1.3`, which is what `packageManager` pins here.
+- Node `v24`, macOS / APFS. The bug is not specific to APFS; it lives in
+  pnpm's install decision logic, not in the underlying file-cloning
+  mechanism.
+
