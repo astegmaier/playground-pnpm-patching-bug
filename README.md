@@ -43,6 +43,11 @@ what fixes the case demonstrated in this repo:
   `patches/*.patch` file properly invalidates the cache and triggers a
   reinstall + lockfile rewrite even when no `package.json` was touched.
 
+Note that on pnpm `11.1.1` the bug surface is broader than this single repro
+shows — the same short-circuit also breaks the initial `pnpm patch-commit`
+flow when `node_modules` is already populated. The fix in #11605 closes both
+paths.
+
 ## Repo layout
 
 A single branch, a single tiny dependency (`is-odd@3.0.1`, ~30 lines), and a
