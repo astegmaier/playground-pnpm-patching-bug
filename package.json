@@ -2,6 +2,7 @@
   "name": "playground-pnpm-patching-bug",
   "version": "0.0.0",
   "private": true,
+  "description": "Minimal reproduction of pnpm/pnpm#11604: pnpm install silently ignores patches/*.patch edits when node_modules is already populated (fixed in pnpm 11.1.2).",
   "dependencies": {
     "is-odd": "3.0.1"
   },
