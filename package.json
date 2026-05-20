@@ -1,5 +1,5 @@
 {
-  "name": "pnpm-patching-bug-repro",
+  "name": "playground-pnpm-patching-bug",
   "version": "0.0.0",
   "private": true,
   "dependencies": {
