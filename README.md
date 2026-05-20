@@ -2,7 +2,10 @@
 
 ## TL;DR
 
-> **Status: fixed in pnpm `11.1.2`** (released May 2026).
+> **Status: fixed in pnpm `11.1.2`** (commit
+> [`180aee9b`](https://github.com/pnpm/pnpm/commit/180aee9ba5bf425ede41ce36a947ea1b9c789a06),
+> PR [#11605](https://github.com/pnpm/pnpm/pull/11605), tracked in issue
+> [#11604](https://github.com/pnpm/pnpm/issues/11604)).
 > This repo pins `packageManager: pnpm@11.1.3` and therefore **does not
 > reproduce the bug by default** — `pnpm install` correctly detects the
 > patch-file change and reinstalls. To reproduce, downgrade the
@@ -22,10 +25,23 @@ Committing the lockfile and the edited patch then propagates the stale-hash
 state to every teammate. Neither `pnpm install` nor `pnpm install --force`
 recovers; only `rm -rf node_modules && pnpm install` does.
 
-pnpm `11.1.2` shipped a fix titled *"Fixed `optimisticRepeatInstall` skipping
+pnpm `11.1.2` shipped a fix in
+[PR #11605](https://github.com/pnpm/pnpm/pull/11605) /
+[commit `180aee9b`](https://github.com/pnpm/pnpm/commit/180aee9ba5bf425ede41ce36a947ea1b9c789a06)
+(tracked in [issue #11604](https://github.com/pnpm/pnpm/issues/11604)). The
+changeset is titled *"Fixed `optimisticRepeatInstall` skipping
 `pnpm-lock.yaml` merge conflict resolution when the existing `node_modules`
-state appears up to date"* ([release notes](https://github.com/pnpm/pnpm/releases/tag/v11.1.2)),
-which corrects the same trust-the-existing-state code path.
+state appears up to date"*, but the PR body and the actual diff also list a
+second, separately-targeted change: *"check modified patch/pnpmfile state
+before the workspace 'no manifests changed' shortcut"*. That reorder is
+what fixes the case demonstrated in this repo:
+
+- Before #11605, `checkDepsStatus` short-circuited with `upToDate: true` as
+  soon as it saw no `package.json` mtimes had changed since the last
+  validation — never reaching the `patchesOrHooksAreModified` check.
+- After #11605, the patch-state check runs *first*, so editing a
+  `patches/*.patch` file properly invalidates the cache and triggers a
+  reinstall + lockfile rewrite even when no `package.json` was touched.
 
 ## Repo layout
 
@@ -175,7 +191,10 @@ non-portable `.pnpm/…patch_hash=…/` path.
 ## Versions used in this reproduction
 
 - Bug observed on pnpm `11.1.1`.
-- Fix shipped in pnpm `11.1.2` ([release notes](https://github.com/pnpm/pnpm/releases/tag/v11.1.2)).
+- Fix shipped in pnpm `11.1.2` — commit
+  [`180aee9b`](https://github.com/pnpm/pnpm/commit/180aee9ba5bf425ede41ce36a947ea1b9c789a06),
+  [PR #11605](https://github.com/pnpm/pnpm/pull/11605),
+  [issue #11604](https://github.com/pnpm/pnpm/issues/11604).
 - Verified fixed on pnpm `11.1.3`, which is what `packageManager` pins here.
 - Node `v24`, macOS / APFS. The bug is not specific to APFS; it lives in
   pnpm's install decision logic, not in the underlying file-cloning
